@@ -18,7 +18,7 @@ const ownerFile = join(
   "awake-pmset-owner",
 );
 const sharedKey = Symbol.for("local.awake.shared");
-const sharedVersion = 8;
+const sharedVersion = 9;
 const disabledSetting = /SleepDisabled\s+1/;
 const registry = globalThis;
 
@@ -43,8 +43,9 @@ const eventTypes = [
   ...endEvents,
   ...heartbeatEvents,
   "session.status",
-  "session.shell.started",
-  "session.shell.ended",
+  "shell.created",
+  "shell.exited",
+  "shell.deleted",
   "session.tool.input.started",
   "session.tool.success",
   "session.tool.failed",
@@ -239,16 +240,17 @@ export function applyEvent(tracker, event) {
   else if (type === "permission.replied" && typeof data?.requestID === "string")
     tracker.waitEnded(`permission:${data.requestID}`);
   else if (
-    type === "session.shell.started" &&
-    typeof data?.shell?.id === "string" &&
-    typeof sessionID === "string"
+    type === "shell.created" &&
+    typeof data?.info?.id === "string" &&
+    data.info.status === "running" &&
+    typeof data.info.metadata?.sessionID === "string"
   )
-    tracker.shellStarted(data.shell.id);
+    tracker.shellStarted(data.info.id);
   else if (
-    type === "session.shell.ended" &&
-    typeof data?.shell?.id === "string"
+    (type === "shell.exited" || type === "shell.deleted") &&
+    typeof data?.id === "string"
   )
-    tracker.shellEnded(data.shell.id);
+    tracker.shellEnded(data.id);
   else if (
     type === "session.tool.input.started" &&
     data?.name === "pty_spawn" &&
@@ -677,10 +679,13 @@ function createPmset(log) {
   };
 }
 
-function createShared(log, snapshot) {
-  const hold = createHold([createCaffeinate(log), createPmset(log)]);
-  const tracker = createTracker((active) => hold.set(active));
+function createShared(log, snapshot, events) {
+  let hold;
+  const tracker = createTracker((active) => hold?.set(active));
   if (snapshot) tracker.hydrate(snapshot.sessionIDs, snapshot.pendingWaits);
+  for (const event of events) applyEvent(tracker, event);
+  hold = createHold([createCaffeinate(log), createPmset(log)]);
+  tracker.sweep();
   const timer = setInterval(() => {
     tracker.sweep();
     hold.tick();
@@ -698,14 +703,13 @@ function createShared(log, snapshot) {
   };
 }
 
-function start(log, snapshot) {
+function start(log, snapshot, events) {
   let shared = registry[sharedKey];
-  if (shared?.version !== sharedVersion && snapshot) {
+  if (!shared || (shared.version !== sharedVersion && snapshot)) {
     shared?.stop();
-    shared = createShared(log, snapshot);
+    shared = createShared(log, snapshot, events);
     registry[sharedKey] = shared;
   }
-  shared ??= registry[sharedKey] = createShared(log, snapshot);
   shared.refs++;
   return {
     tracker: shared.tracker,
@@ -776,25 +780,34 @@ export default {
   async setup(ctx) {
     if (process.platform !== "darwin") return;
     const log = (level, message) => console[level](`[local.awake] ${message}`);
-    const shared = registry[sharedKey];
-    const snapshot =
-      shared?.version === sharedVersion
-        ? undefined
-        : await activeSnapshot(ctx, log);
-    const awake = start(log, snapshot);
+    const events = [];
+    let awake;
     const controller = new AbortController();
     void (async () => {
       try {
         for await (const event of ctx.event.subscribe({
           types: eventTypes,
           signal: controller.signal,
-        }))
-          applyEvent(awake.tracker, event);
+        })) {
+          if (awake) applyEvent(awake.tracker, event);
+          else events.push(event);
+        }
       } catch (error) {
         if (!controller.signal.aborted)
           log("warn", `event stream closed: ${String(error)}`);
       }
     })();
+    try {
+      const snapshot =
+        registry[sharedKey]?.version === sharedVersion
+          ? undefined
+          : await activeSnapshot(ctx, log);
+      awake = start(log, snapshot, events);
+      events.length = 0;
+    } catch (error) {
+      controller.abort();
+      throw error;
+    }
     return () => {
       controller.abort();
       awake.stop();

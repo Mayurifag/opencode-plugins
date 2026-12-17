@@ -17,13 +17,9 @@ export default Plugin.define({
       Record<string, string>
     >("results", { initial: {} });
 
-    const launchHandoff = async (directory: string) => {
+    const runInTerminal = async (directory: string, command: string[]) => {
       await context.renderer.suspend();
       try {
-        const command =
-          process.platform === "win32"
-            ? ["pwsh.exe", "-NoLogo", "-Command", "q"]
-            : ["zsh", "-ic", "q"];
         const code = await Bun.spawn(command, {
           cwd: directory,
           stdio: ["inherit", "inherit", "inherit"],
@@ -32,6 +28,29 @@ export default Plugin.define({
       } finally {
         await context.renderer.resume();
       }
+    };
+
+    const openEditor = async (directory: string) => {
+      const editor = process.env.VISUAL?.trim() || process.env.EDITOR?.trim();
+      if (!editor) throw new Error("Set VISUAL or EDITOR to open a directory.");
+      const command = Bun.which(editor)
+        ? [editor]
+        : Array.from(
+            editor.matchAll(/"([^"]*)"|'([^']*)'|\S+/g),
+            ([word, doubleQuoted, singleQuoted]) =>
+              doubleQuoted ?? singleQuoted ?? word,
+          );
+      if (command.at(-1) !== ".") command.push(".");
+      await runInTerminal(directory, command);
+    };
+
+    const launchHandoff = async (directory: string) => {
+      await runInTerminal(
+        directory,
+        process.platform === "win32"
+          ? ["pwsh.exe", "-NoLogo", "-Command", "q"]
+          : ["zsh", "-ic", "q"],
+      );
 
       try {
         const git = Bun.spawn(
@@ -180,9 +199,6 @@ export default Plugin.define({
                   return;
                 }
 
-                const cd = /^cd(?:[ \t]+(.*))?$/.exec(shortcut);
-                if (!cd && shortcut !== "q" && shortcut !== "r") return false;
-
                 const { sessionID } = props;
                 if (shortcut === "r") {
                   prompt.setText("");
@@ -195,6 +211,9 @@ export default Plugin.define({
                   );
                   return;
                 }
+
+                const cd = /^cd(?:[ \t]+(.*))?$/.exec(shortcut);
+                if (!cd && shortcut !== "q" && shortcut !== "f") return false;
 
                 const directory = sessionID
                   ? context.data.session.get(sessionID)?.location.directory
@@ -213,10 +232,12 @@ export default Plugin.define({
                       directory,
                       (cd[1] ?? "").trim().replace(/^(["'])(.*)\1$/, "$2"),
                     )
-                  : handoff(directory, sessionID);
+                  : shortcut === "f"
+                    ? openEditor(directory)
+                    : handoff(directory, sessionID);
                 void action.catch((error) =>
                   context.ui.toast.show({
-                    message: `Could not run ${cd ? "cd" : "q"}: ${error}`,
+                    message: `Could not run ${cd ? "cd" : shortcut}: ${error}`,
                     variant: "error",
                   }),
                 );

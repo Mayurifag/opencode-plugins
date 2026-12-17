@@ -8,7 +8,6 @@ Do not publish to npm.
 
 - `awake` keeps long-running sessions and terminal jobs from stopping when the computer would sleep.
 - `compaction-title` updates stale session titles when the topic changes before compaction.
-- `handy` uses conversation context to help Handy avoid repeated Russian dictation errors.
 - `preserve-eof` prevents patches from adding unwanted final newlines and respects EditorConfig.
 - `show-image` selects an image read this turn so inspection alone does not display it to the user.
 - `sudo` runs approved commands with KeePassXC so passwords stay out of chat and interactive prompts.
