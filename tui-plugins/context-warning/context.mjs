@@ -5,19 +5,15 @@ export function highContextPercent(messages, models, boundary) {
     : -1;
   if (boundary && boundaryIndex === -1) return;
   const end = boundaryIndex === -1 ? messages.length : boundaryIndex;
-  const compactionIndex = messages.findLastIndex(
-    (message, index) =>
-      message.type === "compaction" &&
-      message.status === "completed" &&
-      index < end,
-  );
-  const last = messages.findLast(
-    (message, index) =>
-      message.type === "assistant" &&
-      message.tokens !== undefined &&
-      index > compactionIndex &&
-      index < end,
-  );
+  let last;
+  for (let i = end - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.type === "compaction" && message.status === "completed") return;
+    if (message.type === "assistant" && message.tokens !== undefined) {
+      last = message;
+      break;
+    }
+  }
   if (!last) return;
   const model = models?.find(
     (model) =>

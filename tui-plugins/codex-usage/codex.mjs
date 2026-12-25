@@ -104,3 +104,63 @@ export function usageRows(snapshots) {
     }),
   );
 }
+
+export function createUsagePoller(renderer, publish, read = readCodexUsage) {
+  const interval = 120_000;
+  let due = 0;
+  let views = 0;
+  let focused = true;
+  let controller;
+  let timer;
+
+  async function refresh(signal) {
+    let rows;
+    try {
+      rows = usageRows(await read(signal));
+    } catch (error) {
+      rows = [`Unavailable: ${codexErrorMessage(error)}`];
+    }
+    if (signal.aborted) return;
+    due = Date.now() + interval;
+    timer = setTimeout(refresh, interval, signal);
+    publish(rows.length ? rows : ["No usage windows reported"]);
+  }
+
+  function start() {
+    if (!focused || !views || controller) return;
+    controller = new AbortController();
+    timer = setTimeout(refresh, Math.max(0, due - Date.now()), controller.signal);
+  }
+
+  function stop() {
+    clearTimeout(timer);
+    controller?.abort();
+    controller = undefined;
+  }
+
+  const focus = () => {
+    focused = true;
+    start();
+  };
+  const blur = () => {
+    focused = false;
+    stop();
+  };
+  renderer.on("focus", focus);
+  renderer.on("blur", blur);
+
+  return {
+    mount() {
+      views++;
+      start();
+      return () => {
+        if (--views === 0) stop();
+      };
+    },
+    dispose() {
+      renderer.off("focus", focus);
+      renderer.off("blur", blur);
+      stop();
+    },
+  };
+}

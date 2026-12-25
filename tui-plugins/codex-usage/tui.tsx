@@ -1,49 +1,31 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin } from "@opencode/plugin/tui";
-import { createSignal, For } from "solid-js";
-import { codexErrorMessage, readCodexUsage, usageRows } from "./codex.mjs";
+import { createSignal, For, onCleanup } from "solid-js";
+import { createUsagePoller } from "./codex.mjs";
 
 export default Plugin.define({
   id: "codex-usage",
   setup(context) {
-    const controller = new AbortController();
-    const { signal } = controller;
     const [usage, setUsage] = createSignal(["Loading..."]);
-    let reading = false;
-
-    const refreshUsage = async () => {
-      if (reading || signal.aborted) return;
-      reading = true;
-      try {
-        const rows = usageRows(await readCodexUsage(signal));
-        if (!signal.aborted)
-          setUsage(rows.length ? rows : ["No usage windows reported"]);
-      } catch (error) {
-        if (!signal.aborted)
-          setUsage([`Unavailable: ${codexErrorMessage(error)}`]);
-      } finally {
-        reading = false;
-      }
+    const poller = createUsagePoller(context.renderer, setUsage);
+    const view = () => {
+      onCleanup(poller.mount());
+      return (
+        <box flexDirection="column" width="100%" maxWidth={75} flexShrink={0}>
+          <For each={usage()}>
+            {(row) => <text fg={context.theme.text.muted}>{row}</text>}
+          </For>
+        </box>
+      );
     };
-
-    const view = () => (
-      <box flexDirection="column" width="100%" maxWidth={75} flexShrink={0}>
-        <For each={usage()}>
-          {(row) => <text fg={context.theme.text.muted}>{row}</text>}
-        </For>
-      </box>
-    );
     const stopSidebar = context.ui.slot({
       append: "sidebar.content",
       render: view,
     });
     const stopHome = context.ui.slot({ before: "home.footer", render: view });
-    const usageTimer = setInterval(refreshUsage, 30000);
-    void refreshUsage();
 
     return () => {
-      clearInterval(usageTimer);
-      controller.abort();
+      poller.dispose();
       stopHome();
       stopSidebar();
     };
